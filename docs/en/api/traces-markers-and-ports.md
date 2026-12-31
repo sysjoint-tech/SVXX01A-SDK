@@ -18,7 +18,7 @@ The device supports up to 4 simultaneously defined traces, numbered `0` through 
 - Select a measurement channel with `set_trace_channel(t, channel)`, where `0` selects S11 and `1` selects S21.
 - Set the scale and reference position with `set_trace_scale(t, scale)` and `set_trace_refpos(t, refpos)`.
 - Get the display name with `trace_get_name(t, buf, len)`.
-- Read values with `app_trace_get_value()`, which returns a scalar value, or `app_trace_get_value_string()`, which returns a string with units or complex-number formatting. Smith chart and polar types must use the string API.
+- Use `app_trace_get_value()` for a scalar or `app_trace_get_value_string()` for formatted text. Admittance supports both magnitude and complex readouts. Use the string API for impedance Smith charts and polar traces.
 - Reference memory: first save a data set with `app_trace_save_to_mem()`, then select the display and math modes with `app_trace_set_display_mode()` / `app_trace_set_display_math()`. Use `TraceMemClear()` to clear it.
 - This API group provides setters only: there are no APIs for reading the current trace type, scale, reference position, display mode, or math mode (`trace_get_name()` reads only the type name, and `app_trace_is_enabled()` reads only the enabled state). Record these values in your application if you need them.
 - After a trace is modified, the main UI chart is updated only when refresh is enabled and the main UI is visible (see `app_chart_set_refresh_enable()`). An application's own UI must read the data and redraw itself.
@@ -50,6 +50,13 @@ The device supports up to 4 simultaneously defined traces, numbered `0` through 
 | `TRC_SL`          | 20    | Series inductance                        |
 | `TRC_PC`          | 21    | Parallel capacitance                     |
 | `TRC_PL`          | 22    | Parallel inductance                      |
+| `TRC_LEGACY_OFF`  | 23    | Legacy command to disable the trace      |
+| `TRC_ADMIT`       | 24    | Admittance chart G+jB                    |
+| `TRC_COUNT`       | 25    | Command to disable the trace             |
+
+Selectable formats are 0–22 and 24. Skip 23 when iterating over formats. Older ELF modules can still pass 23 to disable a trace. Values 24 and 25 require firmware with admittance support.
+
+For `TRC_ADMIT`, the instrument converts S11 to admittance using a 50 Ω reference impedance. Conductance G uses the absolute value convention of the conductance trace. Susceptance B retains its sign. The chart center corresponds to 20 mS. S21 uses the same complex mapping but does not represent port input admittance. Enabling both impedance and admittance traces overlays their grids.
 
 **Data-source modes** (the `mode` parameter of APIs such as `app_trace_get_value`)
 
@@ -144,7 +151,7 @@ void trace_get_name(int t, char *buf, int len);
 
 **Return Value and Error Codes**
 
-No return value. If the type is unrecognized (for example, the trace is disabled with `TRC_COUNT`), the string `"NULL"` is written.
+No return value. A disabled trace retains the name of its last valid format. An unrecognized type yields `"NULL"`.
 
 **Usage Restrictions and Notes**
 
@@ -258,7 +265,7 @@ void set_trace_type(int t, int type);
 | Parameter | Direction | Meaning                                                                                                                        |
 | --------- | --------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `t`       | Input     | Trace number; must be `0` through `3`                                                                                          |
-| `type`    | Input     | Trace-type enumeration value (`TRC_LOGMAG` through `TRC_PL`; see the type table in Section 1), or `TRC_COUNT` to disable the trace |
+| `type`    | Input     | Trace format (0–22 or `TRC_ADMIT`) or a disable command (`TRC_COUNT` or `TRC_LEGACY_OFF`) |
 
 **Return Value and Error Codes**
 
@@ -266,9 +273,9 @@ No return value.
 
 **Usage Restrictions and Notes**
 
-- This API does not check whether `t` is out of range. Ensure that `0 <= t < TRACES_MAX`; do not pass a `type` value outside the enumeration range.
+- The API ignores requests with an out-of-range trace number or invalid `type`.
 - When the type changes, the system automatically resets the trace's scale and reference position to the defaults for that type. If the type is unchanged, the current scale and reference position are retained.
-- Passing `TRC_COUNT` disables the trace: it is no longer displayed and does not participate in value calculations. Values read after it is disabled are meaningless; do not rely on its scale or reference-position values.
+- Both `TRC_COUNT` (25) and `TRC_LEGACY_OFF` (23) disable the trace and preserve its last valid format. Avoid reading measurements while the trace is disabled.
 - A disabled trace can be re-enabled by calling this API with a valid type. The change appears after a new data frame or UI refresh.
 
 **Example**
@@ -280,7 +287,8 @@ void example_set_trace_type(void)
 {
     set_trace_type(0, TRC_LOGMAG); /* Trace 0: log magnitude */
     set_trace_type(1, TRC_SMITH_JX); /* Trace 1: Smith chart R+jX */
-    set_trace_type(2, TRC_COUNT); /* Disable trace 2 */
+    set_trace_type(2, TRC_ADMIT); /* Overlay the admittance grid on the impedance grid. */
+    set_trace_type(3, TRC_COUNT); /* Disable trace 3 */
     rt_kprintf("trace types set\n");
 }
 ```
@@ -350,6 +358,7 @@ Returns the value at the point; returns `0.0f` if `t` or `index` is out of range
 
 - `index` must satisfy `0 <= index < app_display_get_points()`. An out-of-range index returns 0.0, but a normal measurement can also be zero. Do not infer the current displayed-data size from the most recent measured-frame length; see [Displayed Point Count](measurement-and-data.md#app_display_get_points).
 - Values are valid only when the trace is enabled and the UI has completed at least one data refresh. Reading a disabled trace or immediately after switching its type or channel may return 0 or a stale value.
+- `TRC_ADMIT` returns the admittance magnitude `|Y|` in siemens (S). An ideal short yields positive infinity. Invalid samples and requests for unsaved reference data yield `NaN`.
 - Smith chart (`TRC_SMITH_JX`, `TRC_SMITH_LC`) and polar (`TRC_POLAR`) types have no scalar value; this API always returns `0.0f` for them. To read Marker values for these types, use `app_trace_get_value_string()` or `app_marker_get_value_string()` instead.
 - `TRACE_GET_DATA_MEM` requires reference memory to have been saved first with `app_trace_save_to_mem()`; reads in this mode are invalid if no memory has been saved.
 - `mode` accepts only the three enumeration values in the table above. Behavior is undefined for other values.
@@ -396,7 +405,8 @@ No return value.
 **Usage Restrictions and Notes**
 
 - If `t` is out of range or `index` is not in the current displayed data, an empty string is output. Nothing is done if `buf` is `NULL` or `len <= 0`.
-- For Smith chart (`TRC_SMITH_JX`, `TRC_SMITH_LC`) or polar (`TRC_POLAR`) traces, the output is a complex-number/equivalent-component string: resistance/reactance format for `TRC_SMITH_JX`, RLC equivalent format for `TRC_SMITH_LC`, and real/imaginary complex format for `TRC_POLAR`. Other types output values with units (such as `dB`, `°`, `s`, `Ω`, `S`, `F`, or `H`).
+- `TRC_ADMIT` formats G and B with a shared SI prefix, for example `(12-j16) mS`. An ideal short displays `∞ S`. Invalid samples and unsaved reference data display `--`.
+- `TRC_SMITH_JX` shows resistance and reactance, `TRC_SMITH_LC` shows equivalent component values, and `TRC_POLAR` shows the real and imaginary parts. Other types show values with units.
 - `TRACE_GET_DATA_NOMAL` uses measurement data from the current trace channel. `TRACE_GET_DATA_MATH` uses data processed according to `app_trace_set_display_math()` (equal to current data if no reference memory has been saved or the math mode is `DISPLAY_MATH_NOMAL`). `TRACE_GET_DATA_MEM` uses reference-memory data (Smith/Polar and similar types are likewise formatted from memory data), which must have been saved first.
 - `mode` accepts only the three enumeration values in the table above. Behavior is undefined for other values.
 - Output length varies; output is truncated if the buffer is too small, so provide sufficient space.
@@ -440,7 +450,7 @@ int app_trace_is_enabled(int t);
 
 **Usage Restrictions and Notes**
 
-- The trace enabled state is changed by `set_trace_type()`: passing a valid type enables it, and passing `TRC_COUNT` disables it.
+- Calling `set_trace_type()` with a valid format enables the trace. Passing `TRC_COUNT` or `TRC_LEGACY_OFF` disables it.
 - Checking the enabled state before reading avoids retrieving invalid values from a disabled trace.
 
 **Example**
@@ -938,6 +948,7 @@ int app_marker_get_trace_value(int m, int t, uint8_t mode, float *out);
 **Usage Restrictions and Notes**
 
 - Equivalent to calling `app_marker_get_index(m, &idx)` and then `app_trace_get_value(t, idx, mode)`. The trace must be enabled and have completed a data refresh. The function may still return `1` if the trace is not enabled or refresh has not completed, but `*out` will be `0.0f` or a stale value. Confirm that a new data frame has been received before reading.
+- For `TRC_ADMIT`, `*out` receives the admittance magnitude `|Y|` at the marker in siemens. Check whether the value is finite even when the API returns `1`.
 - Smith chart (`TRC_SMITH_JX`, `TRC_SMITH_LC`) and polar (`TRC_POLAR`) traces have no scalar value. This API returns `1` for them, but `*out` is `0.0f`; use `app_marker_get_value_string()` instead.
 - `TRACE_GET_DATA_MEM` requires reference memory to have been saved for the trace.
 
@@ -985,7 +996,7 @@ int app_marker_get_value_string(int m, int t, char *buf, int len, uint8_t mode);
 
 **Usage Restrictions and Notes**
 
-- Output format is the same as for `app_trace_get_value_string()`: Smith chart and polar types output complex-number/equivalent-component strings, while other types output values with units.
+- Output matches `app_trace_get_value_string()`. `TRC_ADMIT` returns G+jB with units, for example `(12-j16) mS`.
 - Before reading, ensure that the Marker is enabled and the trace is enabled and has completed a data refresh (before refresh, a string corresponding to `0` or a stale value may be written). `TRACE_GET_DATA_MEM` requires reference memory to have been saved.
 - The buffer is not written on failure. Check the return value before printing.
 

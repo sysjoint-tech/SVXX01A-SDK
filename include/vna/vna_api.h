@@ -131,7 +131,10 @@ enum {
     TRC_LOGMAG, TRC_PHASE, TRC_DELAY, TRC_SMITH_JX, TRC_SMITH_LC, TRC_POLAR,
     TRC_LINEAR, TRC_SWR, TRC_REAL, TRC_IMAG, TRC_RES, TRC_REAC, TRC_Q,
     TRC_EXP_PHASE, TRC_MOD_Z, TRC_CONDUCTANCE, TRC_SUSCEPTANCE,
-    TRC_PR, TRC_PX, TRC_SC, TRC_SL, TRC_PC, TRC_PL, TRC_COUNT
+    TRC_PR, TRC_PX, TRC_SC, TRC_SL, TRC_PC, TRC_PL,
+    TRC_LEGACY_OFF = 23, /* Former TRC_COUNT, reserved for disabling traces. */
+    TRC_ADMIT = 24,      /* Admittance G+jB in siemens. */
+    TRC_COUNT = 25       /* Disable trace. Skip TRC_LEGACY_OFF when enumerating formats. */
 };
 
 enum {
